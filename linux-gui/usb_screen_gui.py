@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
+import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
     QFormLayout,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
+    QSystemTrayIcon,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -26,34 +32,53 @@ SENDER_DIR = BASE_DIR / "linux-sender"
 STREAM_SH = SENDER_DIR / "stream.sh"
 BOOT_RUNNER = SENDER_DIR / "boot_runner.sh"
 ICON_PATH = Path(__file__).resolve().parent / "usb-screen.svg"
+ICON_DARK_PATH = Path(__file__).resolve().parent / "usb-screen-outline-dark.svg"
+ICON_LIGHT_PATH = Path(__file__).resolve().parent / "usb-screen-outline-light.svg"
+CONFIG_PATH = Path.home() / ".config" / "usb-screen" / "settings.json"
 SERVICE_NAME = "usb-screen.service"
 SERVICE_PATH = f"/etc/systemd/system/{SERVICE_NAME}"
+AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "usb-screen.desktop"
 UDEV_RULE_PATH = "/etc/udev/rules.d/99-usb-screen-aoa.rules"
+
+
+class LogSignals(QObject):
+    line = Signal(str)
+    finished = Signal()
 
 
 class UsbScreenWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("USB Screen - Espejo USB sin ADB")
-        if ICON_PATH.exists():
-            self.setWindowIcon(QIcon(str(ICON_PATH)))
-        self.resize(520, 440)
+        self.icon = QIcon(str(ICON_PATH)) if ICON_PATH.exists() else QIcon.fromTheme("video-display")
+        self.setWindowIcon(self.icon)
+        self.resize(540, 520)
 
         self.proc = None
+        self.force_quit = False
+        self.tray_notified = False
+        self.config = self.load_config()
+
+        self.signals = LogSignals()
+        self.signals.line.connect(self.append_log)
+        self.signals.finished.connect(self.on_proc_finished)
+
         self.setStyleSheet("""
             QMainWindow, QWidget { background-color: #111827; color: #F3F4F6; font-size: 13px; }
+            QGroupBox { border: 1px solid #374151; border-radius: 8px; margin-top: 10px; padding: 12px; font-weight: bold; color: #93C5FD; }
+            QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 6px; }
             QComboBox, QTextEdit { background-color: #1F2937; border: 1px solid #374151; border-radius: 6px; padding: 6px; color: #F9FAFB; }
             QPushButton { background-color: #2563EB; border: none; border-radius: 8px; padding: 10px 16px; font-weight: bold; color: white; }
             QPushButton:hover { background-color: #1D4ED8; }
             QPushButton#stopBtn { background-color: #DC2626; }
             QPushButton#secBtn { background-color: #374151; font-weight: normal; }
-            QCheckBox { spacing: 8px; font-weight: bold; color: #93C5FD; }
+            QCheckBox { spacing: 8px; color: #E5E7EB; font-weight: normal; }
         """)
 
         central = QWidget()
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
         layout.setContentsMargins(18, 18, 18, 18)
 
         title = QLabel("USB Screen — Transmisión USB AOA (Sin ADB)")
@@ -67,10 +92,18 @@ class UsbScreenWindow(QMainWindow):
         form = QFormLayout()
         self.fps_combo = QComboBox()
         self.fps_combo.addItems(["60", "120", "30"])
+        self.fps_combo.setCurrentText(self.config.get("fps", "60"))
+        self.fps_combo.currentTextChanged.connect(lambda _: self.save_config())
+
         self.bitrate_combo = QComboBox()
         self.bitrate_combo.addItems(["25M", "40M", "15M"])
+        self.bitrate_combo.setCurrentText(self.config.get("bitrate", "25M"))
+        self.bitrate_combo.currentTextChanged.connect(lambda _: self.save_config())
+
         self.enc_combo = QComboBox()
         self.enc_combo.addItems(["vaapi", "software"])
+        self.enc_combo.setCurrentText(self.config.get("encoder", "vaapi"))
+        self.enc_combo.currentTextChanged.connect(lambda _: self.save_config())
 
         form.addRow("FPS:", self.fps_combo)
         form.addRow("Bitrate:", self.bitrate_combo)
@@ -88,49 +121,180 @@ class UsbScreenWindow(QMainWindow):
         btn_row.addWidget(self.udev_btn)
         layout.addLayout(btn_row)
 
-        self.boot_chk = QCheckBox("Arrancar con el sistema (incluso sin iniciar sesión)")
-        self.boot_chk.setChecked(self.is_service_enabled())
-        self.boot_chk.toggled.connect(self.on_boot_toggled)
-        layout.addWidget(self.boot_chk)
+        # Sección de Configuración
+        cfg_box = QGroupBox("Configuración")
+        cfg_layout = QVBoxLayout(cfg_box)
+        cfg_layout.setSpacing(8)
+
+        self.bg_chk = QCheckBox("Permitir ejecución en segundo plano (minimizar a bandeja al cerrar)")
+        self.bg_chk.setChecked(self.config.get("background_tray", True))
+        self.bg_chk.toggled.connect(lambda _: self.save_config())
+        cfg_layout.addWidget(self.bg_chk)
+
+        boot_row = QHBoxLayout()
+        boot_row.addWidget(QLabel("Arrancar automáticamente:"))
+        self.boot_combo = QComboBox()
+        self.boot_combo.addItems([
+            "Desactivado",
+            "Al iniciar sesión (en bandeja)",
+            "Al encender el equipo (sin iniciar sesión)",
+        ])
+        self.boot_combo.setCurrentIndex(self.detect_boot_mode())
+        self.boot_combo.currentIndexChanged.connect(self.on_boot_mode_changed)
+        boot_row.addWidget(self.boot_combo, 1)
+        cfg_layout.addLayout(boot_row)
+
+        tray_row = QHBoxLayout()
+        tray_row.addWidget(QLabel("Icono en bandeja:"))
+        self.tray_icon_combo = QComboBox()
+        self.tray_icon_combo.addItems([
+            "Full Color",
+            "Outline Dark",
+            "Outline Light",
+        ])
+        self.tray_icon_combo.setCurrentText(self.config.get("tray_icon", "Full Color"))
+        self.tray_icon_combo.currentTextChanged.connect(self.on_tray_icon_changed)
+        tray_row.addWidget(self.tray_icon_combo, 1)
+        cfg_layout.addLayout(tray_row)
+
+        layout.addWidget(cfg_box)
 
         self.log_box = QTextEdit()
         self.log_box.setReadOnly(True)
         layout.addWidget(self.log_box)
 
+        self.setup_tray()
+
+    def load_config(self) -> dict:
+        try:
+            if CONFIG_PATH.exists():
+                return json.loads(CONFIG_PATH.read_text())
+        except Exception:
+            pass
+        return {}
+
+    def save_config(self):
+        data = {
+            "fps": self.fps_combo.currentText(),
+            "bitrate": self.bitrate_combo.currentText(),
+            "encoder": self.enc_combo.currentText(),
+            "background_tray": self.bg_chk.isChecked(),
+            "tray_icon": self.tray_icon_combo.currentText(),
+        }
+        try:
+            CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            CONFIG_PATH.write_text(json.dumps(data, indent=2))
+        except Exception:
+            pass
+
+    def get_tray_icon(self) -> QIcon:
+        style = self.tray_icon_combo.currentText()
+        path = {
+            "Outline Dark": ICON_DARK_PATH,
+            "Outline Light": ICON_LIGHT_PATH,
+        }.get(style, ICON_PATH)
+        return QIcon(str(path)) if path.exists() else self.icon
+
+    def on_tray_icon_changed(self, _text: str):
+        self.tray.setIcon(self.get_tray_icon())
+        self.save_config()
+
+    def setup_tray(self):
+        self.tray = QSystemTrayIcon(self.get_tray_icon(), self)
+        self.tray.setToolTip("USB Screen")
+
+        menu = QMenu()
+        self.act_show = QAction("Mostrar / Ocultar", self)
+        self.act_show.triggered.connect(self.toggle_window_visibility)
+        menu.addAction(self.act_show)
+
+        self.act_stream = QAction("Iniciar Transmisión", self)
+        self.act_stream.triggered.connect(self.toggle_stream)
+        menu.addAction(self.act_stream)
+
+        menu.addSeparator()
+        act_quit = QAction("Salir", self)
+        act_quit.triggered.connect(self.quit_completely)
+        menu.addAction(act_quit)
+
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self.on_tray_activated)
+        self.tray.show()
+
+    def on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.toggle_window_visibility()
+
+    def toggle_window_visibility(self):
+        if self.isVisible():
+            self.hide()
+        else:
+            self.show()
+            self.raise_()
+            self.activateWindow()
+
+    def quit_completely(self):
+        self.force_quit = True
+        self.stop_stream_process()
+        self.tray.hide()
+        QApplication.quit()
+
     def append_log(self, text: str):
         self.log_box.append(text.rstrip())
 
+    def stop_stream_process(self):
+        if self.proc and self.proc.poll() is None:
+            try:
+                pgid = os.getpgid(self.proc.pid)
+                os.killpg(pgid, signal.SIGTERM)
+                try:
+                    self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    os.killpg(pgid, signal.SIGKILL)
+                    self.proc.wait(timeout=1)
+            except ProcessLookupError:
+                pass
+        self.proc = None
+
     def toggle_stream(self):
-        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
-            self.proc.terminate()
-            if not self.proc.waitForFinished(2000):
-                self.proc.kill()
-            self.proc = None
-            self.toggle_btn.setText("Iniciar Transmisión (USB AOA)")
-            self.toggle_btn.setObjectName("")
-            self.toggle_btn.style().unpolish(self.toggle_btn)
-            self.toggle_btn.style().polish(self.toggle_btn)
-            self.status_lbl.setText("Estado: Detenido")
+        if self.proc and self.proc.poll() is None:
+            self.stop_stream_process()
+            self.on_proc_finished()
             return
 
-        self.proc = QProcess(self)
-        self.proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        self.proc.readyReadStandardOutput.connect(
-            lambda: self.append_log(bytes(self.proc.readAllStandardOutput()).decode(errors="replace"))
-        )
-        self.proc.finished.connect(self.on_proc_finished)
-
-        args = [
+        cmd = [
+            str(STREAM_SH),
             "--aoa",
             f"--{self.enc_combo.currentText()}",
             "--fps", self.fps_combo.currentText(),
             "--bitrate", self.bitrate_combo.currentText(),
         ]
-        self.proc.start(str(STREAM_SH), args)
+        self.proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            start_new_session=True,
+        )
+
+        def reader(p):
+            try:
+                for line in p.stdout:
+                    self.signals.line.emit(line)
+            except Exception:
+                pass
+            finally:
+                p.wait()
+                self.signals.finished.emit()
+
+        threading.Thread(target=reader, args=(self.proc,), daemon=True).start()
+
         self.toggle_btn.setText("Detener Transmisión")
         self.toggle_btn.setObjectName("stopBtn")
         self.toggle_btn.style().unpolish(self.toggle_btn)
         self.toggle_btn.style().polish(self.toggle_btn)
+        self.act_stream.setText("Detener Transmisión")
         self.status_lbl.setText("Estado: Activo / Esperando tablet por USB AOA...")
 
     def on_proc_finished(self):
@@ -138,29 +302,71 @@ class UsbScreenWindow(QMainWindow):
         self.toggle_btn.setObjectName("")
         self.toggle_btn.style().unpolish(self.toggle_btn)
         self.toggle_btn.style().polish(self.toggle_btn)
+        self.act_stream.setText("Iniciar Transmisión")
         self.status_lbl.setText("Estado: Detenido")
 
     def is_service_enabled(self) -> bool:
         r = subprocess.run(["systemctl", "is-enabled", SERVICE_NAME], capture_output=True, text=True)
         return r.returncode == 0
 
-    def install_udev_rule(self):
-        rule = (
-            'SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", MODE="0666", TAG+="uaccess"\n'
-            'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}=="00", MODE="0666", TAG+="uaccess"\n'
-        )
-        cmd = (
-            f"printf '%s' {subprocess.list2cmdline([rule])} > {UDEV_RULE_PATH} && "
-            "udevadm control --reload-rules && udevadm trigger --subsystem-match=usb --attr-match=bDeviceClass=00"
-        )
-        r = subprocess.run(["pkexec", "bash", "-c", cmd], capture_output=True, text=True)
-        if r.returncode == 0:
-            QMessageBox.information(self, "USB udev", "Regla USB instalada correctamente. Reconecta el cable si ya estaba enchufado.")
-        else:
-            QMessageBox.warning(self, "Error", f"No se pudo instalar la regla udev:\n{r.stderr}")
+    def detect_boot_mode(self) -> int:
+        if self.is_service_enabled():
+            return 2
+        if AUTOSTART_PATH.exists():
+            return 1
+        return 0
 
-    def on_boot_toggled(self, checked: bool):
-        if checked:
+    def set_user_autostart(self, enabled: bool):
+        if enabled:
+            AUTOSTART_PATH.parent.mkdir(parents=True, exist_ok=True)
+            desktop = (
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=USB Screen\n"
+                f"Exec=python3 {Path(__file__).resolve()} --minimized\n"
+                f"Icon={ICON_PATH}\n"
+                "Terminal=false\n"
+                "X-GNOME-Autostart-enabled=true\n"
+            )
+            AUTOSTART_PATH.write_text(desktop)
+        else:
+            if AUTOSTART_PATH.exists():
+                AUTOSTART_PATH.unlink()
+
+    def on_boot_mode_changed(self, idx: int):
+        prev_idx = self.detect_boot_mode()
+        if idx == 0:
+            self.set_user_autostart(False)
+            if self.is_service_enabled():
+                cmd = (
+                    f"systemctl disable --now {SERVICE_NAME} 2>/dev/null || true; "
+                    f"rm -f {SERVICE_PATH} && systemctl daemon-reload"
+                )
+                r = subprocess.run(["pkexec", "bash", "-c", cmd], capture_output=True, text=True)
+                if r.returncode != 0:
+                    self.boot_combo.blockSignals(True)
+                    self.boot_combo.setCurrentIndex(prev_idx)
+                    self.boot_combo.blockSignals(False)
+                    QMessageBox.warning(self, "Error", f"No se pudo deshabilitar el servicio:\n{r.stderr}")
+                    return
+            self.append_log("Arranque automático desactivado.")
+        elif idx == 1:
+            if self.is_service_enabled():
+                cmd = (
+                    f"systemctl disable --now {SERVICE_NAME} 2>/dev/null || true; "
+                    f"rm -f {SERVICE_PATH} && systemctl daemon-reload"
+                )
+                r = subprocess.run(["pkexec", "bash", "-c", cmd], capture_output=True, text=True)
+                if r.returncode != 0:
+                    self.boot_combo.blockSignals(True)
+                    self.boot_combo.setCurrentIndex(prev_idx)
+                    self.boot_combo.blockSignals(False)
+                    QMessageBox.warning(self, "Error", f"No se pudo deshabilitar el servicio previo:\n{r.stderr}")
+                    return
+            self.set_user_autostart(True)
+            self.append_log("Arranque automático configurado al iniciar sesión (en bandeja).")
+        elif idx == 2:
+            self.set_user_autostart(False)
             unit = f"""[Unit]
 Description=USB Screen AOA Mirroring Daemon
 After=display-manager.service systemd-user-sessions.service
@@ -182,35 +388,52 @@ WantedBy=graphical.target
             )
             r = subprocess.run(["pkexec", "bash", "-c", cmd], capture_output=True, text=True)
             if r.returncode == 0:
-                self.append_log("Servicio de arranque automático habilitado (incluso antes de iniciar sesión).")
+                self.append_log("Servicio de arranque habilitado al encender el equipo (sin iniciar sesión).")
             else:
-                self.boot_chk.blockSignals(True)
-                self.boot_chk.setChecked(False)
-                self.boot_chk.blockSignals(False)
+                self.boot_combo.blockSignals(True)
+                self.boot_combo.setCurrentIndex(prev_idx)
+                self.boot_combo.blockSignals(False)
                 QMessageBox.warning(self, "Error", f"No se pudo habilitar el servicio:\n{r.stderr}")
+
+    def install_udev_rule(self):
+        rule = (
+            'SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", MODE="0666", TAG+="uaccess"\n'
+            'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}=="00", MODE="0666", TAG+="uaccess"\n'
+        )
+        cmd = (
+            f"printf '%s' {subprocess.list2cmdline([rule])} > {UDEV_RULE_PATH} && "
+            "udevadm control --reload-rules && udevadm trigger --subsystem-match=usb --attr-match=bDeviceClass=00"
+        )
+        r = subprocess.run(["pkexec", "bash", "-c", cmd], capture_output=True, text=True)
+        if r.returncode == 0:
+            QMessageBox.information(self, "USB udev", "Regla USB instalada correctamente. Reconecta el cable si ya estaba enchufado.")
         else:
-            cmd = (
-                f"systemctl disable --now {SERVICE_NAME} 2>/dev/null || true; "
-                f"rm -f {SERVICE_PATH} && systemctl daemon-reload"
-            )
-            r = subprocess.run(["pkexec", "bash", "-c", cmd], capture_output=True, text=True)
-            if r.returncode == 0:
-                self.append_log("Servicio de arranque automático deshabilitado.")
-            else:
-                self.boot_chk.blockSignals(True)
-                self.boot_chk.setChecked(True)
-                self.boot_chk.blockSignals(False)
-                QMessageBox.warning(self, "Error", f"No se pudo deshabilitar el servicio:\n{r.stderr}")
+            QMessageBox.warning(self, "Error", f"No se pudo instalar la regla udev:\n{r.stderr}")
 
     def closeEvent(self, event):
-        if self.proc and self.proc.state() != QProcess.ProcessState.NotRunning:
-            self.proc.terminate()
-            self.proc.waitForFinished(1500)
-        event.accept()
+        if not self.force_quit and self.bg_chk.isChecked() and QSystemTrayIcon.isSystemTrayAvailable():
+            event.ignore()
+            self.hide()
+            if not self.tray_notified:
+                self.tray_notified = True
+                self.tray.showMessage(
+                    "USB Screen",
+                    "La aplicación sigue en segundo plano en la bandeja del sistema.",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    2500,
+                )
+        else:
+            self.stop_stream_process()
+            self.tray.hide()
+            event.accept()
 
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
     win = UsbScreenWindow()
-    win.show()
+    if "--minimized" in sys.argv:
+        win.toggle_stream()
+    else:
+        win.show()
     sys.exit(app.exec())

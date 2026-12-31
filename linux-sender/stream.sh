@@ -16,6 +16,7 @@ AUDIO_SRC_FILE="/tmp/usbscreen_audio_src_$$"
 FFMPEG_PID=""
 CTRL_PID=""
 AUDIO_PID=""
+AOA_PID=""
 NULL_SINK_MOD=""
 
 while [[ $# -gt 0 ]]; do
@@ -39,6 +40,7 @@ done
 cleanup() {
   pkill -P "$$" 2>/dev/null || true
   [[ -n "$FFMPEG_PID" ]] && kill "$FFMPEG_PID" 2>/dev/null || true
+  [[ -n "$AOA_PID" ]] && kill "$AOA_PID" 2>/dev/null || true
   [[ -n "$AUDIO_PID" ]] && kill "$AUDIO_PID" 2>/dev/null || true
   [[ -n "$CTRL_PID" ]] && kill "$CTRL_PID" 2>/dev/null || true
   if [[ -n "$NULL_SINK_MOD" ]]; then
@@ -60,6 +62,13 @@ on_audio_change() {
   pkill -f "parec --latency-msec=15" 2>/dev/null || true
 }
 trap on_audio_change USR2
+
+if [[ "$MODE" == "adb" || "$MODE" == "aoa" ]]; then
+  pkill -f "$SCRIPT_DIR/control_server" 2>/dev/null || true
+  pkill -f "$SCRIPT_DIR/aoa_send" 2>/dev/null || true
+  fuser -k "${CTRL_PORT}/tcp" "${AUDIO_PORT}/tcp" "5003/tcp" 2>/dev/null || true
+  sleep 0.2
+fi
 
 make -s -C "$SCRIPT_DIR"
 
@@ -136,6 +145,12 @@ while True:
 PYEOF
   AUDIO_PID=$!
 
+if [[ "$MODE" == "aoa" ]]; then
+  "$SCRIPT_DIR/aoa_send" &
+  AOA_PID=$!
+  sleep 0.3
+fi
+
 while true; do
   if [[ "$ENCODER" == "vaapi" ]]; then
     FFMPEG_INPUT=(-vaapi_device /dev/dri/renderD128 -f x11grab -framerate "$FPS" -video_size "$SIZE" -i "${DISPLAY:-:0}")
@@ -157,10 +172,13 @@ while true; do
     FFMPEG_PID=""
     sleep 0.2
   else
+    while ! (echo >/dev/tcp/127.0.0.1/5003) 2>/dev/null; do
+      sleep 0.3
+    done
     ffmpeg -hide_banner -loglevel warning \
       "${FFMPEG_INPUT[@]}" \
       "${FFMPEG_CODEC[@]}" \
-      -f h264 - | "$SCRIPT_DIR/aoa_send" &
+      -f h264 "tcp://127.0.0.1:5003" &
     FFMPEG_PID=$!
     wait "$FFMPEG_PID" || true
     FFMPEG_PID=""

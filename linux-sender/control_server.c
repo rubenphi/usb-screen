@@ -70,19 +70,22 @@ static void apply_resolution(Display *dpy, const char *res_str, const char *res_
     int w = 0, h = 0;
     if (sscanf(res_str, "%dx%d", &w, &h) != 2 || w <= 0 || h <= 0) return;
 
-    char cmd[512];
+    fprintf(stderr, "control_server: cambiando resolución a %dx%d\n", w, h);
+
+    char cmd[640];
     snprintf(cmd, sizeof(cmd),
              "out=$(xrandr --current | awk '/ connected/{print $1; exit}'); "
              "if [ -n \"$out\" ]; then "
              "  if xrandr --current | grep -qE \"^[[:space:]]+%dx%d[[:space:]]\"; then "
-             "    xrandr --output \"$out\" --mode %dx%d --scale 1x1 2>/dev/null || true; "
+             "    xrandr --output \"$out\" --mode %dx%d --scale 1x1; "
              "  else "
              "    base=$(xrandr --current | awk '/^[[:space:]]+[0-9]+x[0-9]+/{print $1; exit}'); "
-             "    xrandr --output \"$out\" --mode \"${base:-1920x1080}\" --scale-from %dx%d 2>/dev/null || true; "
+             "    xrandr --output \"$out\" --mode \"${base:-1920x1080}\" --scale-from %dx%d; "
              "  fi; "
              "fi",
              w, h, w, h, w, h);
-    (void)system(cmd);
+    int rc = system(cmd);
+    fprintf(stderr, "control_server: xrandr rc=%d\n", rc);
 
     if (res_file && res_file[0]) {
         FILE *f = fopen(res_file, "w");

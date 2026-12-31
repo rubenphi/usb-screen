@@ -546,6 +546,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 setPadding(16, 12, 16, 12)
                 background = panelBg(if (isCurrent) 0xFF213458.toInt() else 0xFF1D2330.toInt(), 10f)
                 setOnClickListener {
+                    panelStatusText.text = "Cambiando a $res..."
                     controlClient?.sendResolution(res)
                 }
             }

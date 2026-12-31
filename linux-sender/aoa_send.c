@@ -418,22 +418,43 @@ int main(void) {
         return 1;
     }
 
-    fprintf(stderr, "Conectado por USB AOA (OUT 0x%02x, IN 0x%02x). Transmitiendo...\n", g_out_ep, g_in_ep);
+    fprintf(stderr, "Conectado por USB AOA (OUT 0x%02x, IN 0x%02x). Esperando video en 127.0.0.1:5003...\n", g_out_ep, g_in_ep);
 
     pthread_t ctrl_tid, in_tid;
     pthread_create(&ctrl_tid, NULL, ctrl_reader_worker, NULL);
     pthread_create(&in_tid, NULL, aoa_in_worker, NULL);
 
+    int vsrv = socket(AF_INET, SOCK_STREAM, 0);
+    int opt = 1;
+    setsockopt(vsrv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    struct sockaddr_in vaddr;
+    memset(&vaddr, 0, sizeof(vaddr));
+    vaddr.sin_family = AF_INET;
+    vaddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    vaddr.sin_port = htons(5003);
+    if (bind(vsrv, (struct sockaddr *)&vaddr, sizeof(vaddr)) < 0 || listen(vsrv, 2) < 0) {
+        perror("bind/listen video 5003");
+        running = 0;
+    }
+
     uint8_t buf[65536];
     while (running) {
-        ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
-        if (n <= 0) break;
-        if (send_aoa_packet(PKT_VIDEO, buf, (uint32_t)n) < 0) {
-            fprintf(stderr, "Desconexión USB en transferencia de video.\n");
-            running = 0;
-            break;
+        int vcli = accept(vsrv, NULL, NULL);
+        if (vcli < 0) continue;
+        int nodelay = 1;
+        setsockopt(vcli, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+        while (running) {
+            ssize_t n = recv(vcli, buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            if (send_aoa_packet(PKT_VIDEO, buf, (uint32_t)n) < 0) {
+                fprintf(stderr, "Desconexión USB en transferencia de video.\n");
+                running = 0;
+                break;
+            }
         }
+        close(vcli);
     }
+    close(vsrv);
 
     running = 0;
     set_audio_enabled(0);
