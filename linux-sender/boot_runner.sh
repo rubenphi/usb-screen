@@ -26,7 +26,7 @@ while true; do
     if [[ -n "$XAUTH" ]]; then
       export XAUTHORITY="$XAUTH"
     fi
-    "$SCRIPT_DIR/stream.sh" --aoa --fps 60 --bitrate 25M || true
+    "$SCRIPT_DIR/stream.sh" --fps 60 --bitrate 25M || true
   fi
   sleep 2
 done

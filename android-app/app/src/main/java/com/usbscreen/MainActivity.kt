@@ -34,16 +34,12 @@ import android.widget.TextView
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.util.concurrent.LinkedBlockingQueue
 
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
         private const val ACTION_USB_PERMISSION = "com.usbscreen.USB_PERMISSION"
-        private const val ADB_VIDEO_PORT = 5000
-        private const val ADB_CTRL_PORT = 5001
     }
 
     private lateinit var rootLayout: FrameLayout
@@ -77,10 +73,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var pcResolutions: List<String> = emptyList()
 
     private var workerThread: Thread? = null
-    @Volatile private var adbKeepRunning = false
     private var decoder: H264StreamDecoder? = null
     private var activePfd: ParcelFileDescriptor? = null
-    private var activeSocket: Socket? = null
     private var controlClient: ControlClient? = null
     private var audioPlayer: AudioPlayer? = null
 
@@ -182,7 +176,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         statusText = TextView(this).apply {
-            text = "Listo. Resolución del dispositivo: $androidRes\nGestos (3 dedos): Tap/↓ Menú | ↑ Teclado | ← Config"
+            text = "Listo. Resolución del dispositivo: $androidRes\nConecta el cable USB e inicia USB Screen en Linux.\nGestos (3 dedos): Tap/↓ Menú | ↑ Teclado | ← Config"
             setTextColor(Color.WHITE)
             textSize = 15f
             gravity = Gravity.CENTER
@@ -190,21 +184,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         connectOverlay.addView(statusText)
 
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
         val btnAoa = Button(this).apply {
             text = "Conectar USB (AOA)"
             setOnClickListener { connectAoa() }
         }
-        val btnAdb = Button(this).apply {
-            text = "Conectar ADB (:5000)"
-            setOnClickListener { startAdbStream() }
-        }
-        btnRow.addView(btnAoa)
-        btnRow.addView(btnAdb)
-        connectOverlay.addView(btnRow)
+        connectOverlay.addView(btnAoa)
 
         rootLayout.addView(connectOverlay, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -405,24 +389,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         settingsContent.addView(resListContainer)
         refreshResolutionButtons()
 
-        // Connection buttons inside drawer too
+        // Connection button inside drawer too
         settingsContent.addView(sectionLabel("Conexión"))
-        val connRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        connRow.addView(Button(this).apply {
-            text = "ADB (:5000)"
-            setOnClickListener {
-                settingsDrawer.visibility = View.GONE
-                startAdbStream()
-            }
-        })
-        connRow.addView(Button(this).apply {
-            text = "USB AOA"
+        settingsContent.addView(Button(this).apply {
+            text = "Reconectar USB (AOA)"
             setOnClickListener {
                 settingsDrawer.visibility = View.GONE
                 connectAoa()
             }
         })
-        settingsContent.addView(connRow)
 
         val drawerWidth = minOf((resources.displayMetrics.widthPixels * 0.42f).toInt(), 520)
         rootLayout.addView(settingsDrawer, FrameLayout.LayoutParams(
@@ -441,19 +416,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         updateQuickButtons()
         if (aoaModeActive) {
             controlClient?.sendAudioEnable(enabled)
-            if (enabled) {
-                if (audioPlayer == null) {
-                    audioPlayer = AudioPlayer().also { it.startDirect() }
-                }
-            } else {
-                audioPlayer?.stop()
-                audioPlayer = null
-            }
-            return
         }
         if (enabled) {
             if (audioPlayer == null) {
-                audioPlayer = AudioPlayer().also { it.start(5002) }
+                audioPlayer = AudioPlayer().also { it.startDirect() }
             }
         } else {
             audioPlayer?.stop()
@@ -514,7 +480,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         resListContainer.removeAllViews()
         if (pcResolutions.isEmpty()) {
             resListContainer.addView(TextView(this).apply {
-                text = "Conecta por ADB para cargar resoluciones..."
+                text = "Conecta por USB (AOA) para cargar resoluciones..."
                 setTextColor(0xFF8896AE.toInt())
                 textSize = 12f
                 setPadding(4, 8, 4, 8)
@@ -915,76 +881,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return kotlin.math.abs(rA - rB) < 0.03f
     }
 
-    private fun startAdbStream() {
-        if (!surfaceReady) return
-        stopStream()
-        adbKeepRunning = true
-        setStatus("Conectando a ADB 127.0.0.1:$ADB_VIDEO_PORT...")
-
-        val ctrl = ControlClient(
-            androidRes = androidRes,
-            onResolutionsReceived = { list, current ->
-                runOnUiThread {
-                    pcResolutions = list
-                    currentPcRes = current
-                    panelStatusText.text = "Android: $androidRes | PC: $current (Control OK)"
-                    refreshResolutionButtons()
-                }
-            },
-            onStatus = { msg ->
-                runOnUiThread { panelStatusText.text = "Android: $androidRes | $msg" }
-            }
-        )
-        controlClient = ctrl
-        ctrl.connect(ADB_CTRL_PORT)
-
-        workerThread = Thread({
-            var retries = 0
-            while (adbKeepRunning && surfaceReady) {
-                try {
-                    val sock = Socket()
-                    sock.tcpNoDelay = true
-                    sock.connect(InetSocketAddress("127.0.0.1", ADB_VIDEO_PORT), 2000)
-                    activeSocket = sock
-                    retries = 0
-                    setStatus("Conectado por ADB. Esperando video...")
-
-                    val dec = H264StreamDecoder(
-                        surface = aspectSurface.holder.surface,
-                        onFirstFrame = { runOnUiThread { connectOverlay.visibility = View.GONE } },
-                        onVideoSizeChanged = { w, h -> runOnUiThread { aspectSurface.setVideoSize(w, h) } },
-                        onError = { msg -> setStatus("Reconectando video: $msg") }
-                    )
-                    decoder = dec
-                    sock.getInputStream().use { ins ->
-                        dec.decodeLoop(ins)
-                    }
-                    dec.stop()
-                    decoder = null
-                    try { sock.close() } catch (_: Throwable) {}
-                    activeSocket = null
-                } catch (t: Throwable) {
-                    retries++
-                    if (retries > 20) {
-                        setStatus("Error ADB: ${t.message}\n¿Ejecutaste ./stream.sh --adb?")
-                        break
-                    }
-                }
-                if (adbKeepRunning) {
-                    try { Thread.sleep(250) } catch (_: InterruptedException) { break }
-                }
-            }
-            if (adbKeepRunning) {
-                adbKeepRunning = false
-                stopStream()
-                showConnectOverlay()
-            }
-        }, "adb-reader").also { it.start() }
-    }
-
     private fun stopStream() {
         aoaModeActive = false
-        adbKeepRunning = false
         audioPlayer?.stop()
         audioPlayer = null
         controlClient?.disconnect()
@@ -996,11 +894,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         } catch (_: Throwable) {
         }
         activePfd = null
-        try {
-            activeSocket?.close()
-        } catch (_: Throwable) {
-        }
-        activeSocket = null
     }
 
     private fun queryAndroidLandscapeResolution(): String {

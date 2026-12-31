@@ -2,15 +2,12 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MODE="aoa"
 ENCODER="vaapi"
 FPS="60"
 BITRATE="25M"
 SIZE=""
-PORT="5000"
 CTRL_PORT="5001"
 AUDIO_PORT="5002"
-ADB_BIN="${ADB_BIN:-$HOME/Android/Sdk/platform-tools/adb}"
 RES_FILE="/tmp/usbscreen_res_$$"
 AUDIO_SRC_FILE="/tmp/usbscreen_audio_src_$$"
 FFMPEG_PID=""
@@ -21,16 +18,13 @@ NULL_SINK_MOD=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --aoa) MODE="aoa"; shift ;;
-    --adb) MODE="adb"; shift ;;
     --vaapi) ENCODER="vaapi"; shift ;;
     --software) ENCODER="software"; shift ;;
     --fps) FPS="$2"; shift 2 ;;
     --bitrate) BITRATE="$2"; shift 2 ;;
     --size) SIZE="$2"; shift 2 ;;
-    --port) PORT="$2"; shift 2 ;;
     -h|--help)
-      echo "Uso: $0 [--aoa|--adb] [--vaapi|--software] [--fps 60] [--bitrate 25M] [--size 1920x1080]"
+      echo "Uso: $0 [--vaapi|--software] [--fps 60] [--bitrate 25M] [--size 1920x1080]"
       exit 0
       ;;
     *) echo "Opción desconocida: $1"; exit 1 ;;
@@ -59,16 +53,14 @@ on_res_change() {
 trap on_res_change USR1
 
 on_audio_change() {
-  pkill -f "parec --latency-msec=15" 2>/dev/null || true
+  pkill -f "parec --latency-msec=20" 2>/dev/null || true
 }
 trap on_audio_change USR2
 
-if [[ "$MODE" == "adb" || "$MODE" == "aoa" ]]; then
-  pkill -f "$SCRIPT_DIR/control_server" 2>/dev/null || true
-  pkill -f "$SCRIPT_DIR/aoa_send" 2>/dev/null || true
-  fuser -k "${CTRL_PORT}/tcp" "${AUDIO_PORT}/tcp" "5003/tcp" 2>/dev/null || true
-  sleep 0.2
-fi
+pkill -f "$SCRIPT_DIR/control_server" 2>/dev/null || true
+pkill -f "$SCRIPT_DIR/aoa_send" 2>/dev/null || true
+fuser -k "${CTRL_PORT}/tcp" "${AUDIO_PORT}/tcp" "5003/tcp" 2>/dev/null || true
+sleep 0.2
 
 make -s -C "$SCRIPT_DIR"
 
@@ -91,13 +83,6 @@ fi
   done
 ) &
 CTRL_PID=$!
-
-if [[ "$MODE" == "adb" ]]; then
-  "$ADB_BIN" reverse "tcp:${PORT}" "tcp:${PORT}"
-  "$ADB_BIN" reverse "tcp:${CTRL_PORT}" "tcp:${CTRL_PORT}"
-  "$ADB_BIN" reverse "tcp:${AUDIO_PORT}" "tcp:${AUDIO_PORT}"
-  echo "ADB reverse activo en puertos ${PORT} (video), ${CTRL_PORT} (control), ${AUDIO_PORT} (audio)."
-fi
 
 python3 - "$AUDIO_PORT" "$AUDIO_SRC_FILE" << 'PYEOF' &
 import os, socket, subprocess, sys
@@ -143,13 +128,11 @@ while True:
         proc.wait()
         cli.close()
 PYEOF
-  AUDIO_PID=$!
+AUDIO_PID=$!
 
-if [[ "$MODE" == "aoa" ]]; then
-  "$SCRIPT_DIR/aoa_send" &
-  AOA_PID=$!
-  sleep 0.3
-fi
+"$SCRIPT_DIR/aoa_send" &
+AOA_PID=$!
+sleep 0.3
 
 while true; do
   if [[ "$ENCODER" == "vaapi" ]]; then
@@ -160,28 +143,17 @@ while true; do
     FFMPEG_CODEC=(-pix_fmt yuv420p -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -b:v "$BITRATE" -maxrate "$BITRATE" -bufsize 2M -g "$FPS" -bf 0)
   fi
 
-  echo "Transmitiendo ${SIZE} @ ${FPS}fps (${ENCODER}, ${BITRATE}) en modo ${MODE}..."
+  echo "Transmitiendo ${SIZE} @ ${FPS}fps (${ENCODER}, ${BITRATE}) por USB AOA..."
 
-  if [[ "$MODE" == "adb" ]]; then
-    ffmpeg -hide_banner -loglevel warning \
-      "${FFMPEG_INPUT[@]}" \
-      "${FFMPEG_CODEC[@]}" \
-      -f h264 "tcp://127.0.0.1:${PORT}?listen=1" &
-    FFMPEG_PID=$!
-    wait "$FFMPEG_PID" || true
-    FFMPEG_PID=""
-    sleep 0.2
-  else
-    while ! (echo >/dev/tcp/127.0.0.1/5003) 2>/dev/null; do
-      sleep 0.3
-    done
-    ffmpeg -hide_banner -loglevel warning \
-      "${FFMPEG_INPUT[@]}" \
-      "${FFMPEG_CODEC[@]}" \
-      -f h264 "tcp://127.0.0.1:5003" &
-    FFMPEG_PID=$!
-    wait "$FFMPEG_PID" || true
-    FFMPEG_PID=""
+  while ! (echo >/dev/tcp/127.0.0.1/5003) 2>/dev/null; do
     sleep 0.3
-  fi
+  done
+  ffmpeg -hide_banner -loglevel warning \
+    "${FFMPEG_INPUT[@]}" \
+    "${FFMPEG_CODEC[@]}" \
+    -f h264 "tcp://127.0.0.1:5003" &
+  FFMPEG_PID=$!
+  wait "$FFMPEG_PID" || true
+  FFMPEG_PID=""
+  sleep 0.3
 done

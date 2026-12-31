@@ -264,7 +264,6 @@ class UsbScreenWindow(QMainWindow):
 
         cmd = [
             str(STREAM_SH),
-            "--aoa",
             f"--{self.enc_combo.currentText()}",
             "--fps", self.fps_combo.currentText(),
             "--bitrate", self.bitrate_combo.currentText(),
