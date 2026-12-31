@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Desktop Monitor Frame -->
+    <path
+        android:fillColor="#3B82F6"
+        android:pathData="M24,26 L76,26 A4,4 0 0,1 80,30 L80,62 A4,4 0 0,1 76,66 L24,66 A4,4 0 0,1 20,62 L20,30 A4,4 0 0,1 24,26 Z" />
+    <!-- Monitor Screen -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M24,30 L76,30 L76,61 L24,61 Z" />
+    <!-- Monitor Stand -->
+    <path
+        android:fillColor="#60A5FA"
+        android:pathData="M46,66 L54,66 L54,74 L46,74 Z" />
+    <path
+        android:fillColor="#60A5FA"
+        android:pathData="M36,74 L64,74 A2,2 0 0,1 64,78 L36,78 A2,2 0 0,1 36,74 Z" />
+
+    <!-- Mirrored Tablet / Phone Foreground -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M54,48 L84,48 A4,4 0 0,1 88,52 L88,78 A4,4 0 0,1 84,82 L54,82 A4,4 0 0,1 50,78 L50,52 A4,4 0 0,1 54,48 Z" />
+    <path
+        android:fillColor="#0B1220"
+        android:pathData="M54,52 L84,52 L84,78 L54,78 Z" />
+
+    <!-- Mirroring Waves / Sync Icon inside Monitor -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M32,40 L44,40 L44,44 L36,44 L36,52 L32,52 Z" />
+    <!-- Play / Stream Triangle on Tablet -->
+    <path
+        android:fillColor="#4ADE80"
+        android:pathData="M65,59 L65,71 L75,65 Z" />
+</vector>

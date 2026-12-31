@@ -1,0 +1,18 @@
+# C binaries
+linux-sender/aoa_send
+linux-sender/control_server
+
+# Android / Gradle
+android-app/.gradle/
+android-app/local.properties
+android-app/app/build/
+android-app/build/
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Python / OS
+__pycache__/
+*.pyc
+.DS_Store
