@@ -110,16 +110,9 @@ class UsbScreenWindow(QMainWindow):
         form.addRow("Codificador:", self.enc_combo)
         layout.addLayout(form)
 
-        btn_row = QHBoxLayout()
         self.toggle_btn = QPushButton("Iniciar Transmisión (USB AOA)")
         self.toggle_btn.clicked.connect(self.toggle_stream)
-        btn_row.addWidget(self.toggle_btn)
-
-        self.udev_btn = QPushButton("Permisos USB (udev)")
-        self.udev_btn.setObjectName("secBtn")
-        self.udev_btn.clicked.connect(self.install_udev_rule)
-        btn_row.addWidget(self.udev_btn)
-        layout.addLayout(btn_row)
+        layout.addWidget(self.toggle_btn)
 
         # Sección de Configuración
         cfg_box = QGroupBox("Configuración")
@@ -164,6 +157,8 @@ class UsbScreenWindow(QMainWindow):
         layout.addWidget(self.log_box)
 
         self.setup_tray()
+        if "--minimized" not in sys.argv:
+            self.ensure_udev_rule(quiet_if_ok=True)
 
     def load_config(self) -> dict:
         try:
@@ -260,6 +255,9 @@ class UsbScreenWindow(QMainWindow):
         if self.proc and self.proc.poll() is None:
             self.stop_stream_process()
             self.on_proc_finished()
+            return
+
+        if not self.ensure_udev_rule(quiet_if_ok=True):
             return
 
         cmd = [
@@ -394,20 +392,32 @@ WantedBy=graphical.target
                 self.boot_combo.blockSignals(False)
                 QMessageBox.warning(self, "Error", f"No se pudo habilitar el servicio:\n{r.stderr}")
 
-    def install_udev_rule(self):
-        rule = (
+    def udev_rule_content(self) -> str:
+        return (
             'SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", MODE="0666", TAG+="uaccess"\n'
             'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}=="00", MODE="0666", TAG+="uaccess"\n'
         )
+
+    def ensure_udev_rule(self, quiet_if_ok: bool = True) -> bool:
+        expected = self.udev_rule_content()
+        p = Path(UDEV_RULE_PATH)
+        try:
+            if p.exists() and p.read_text() == expected:
+                return True
+        except Exception:
+            pass
+
         cmd = (
-            f"printf '%s' {subprocess.list2cmdline([rule])} > {UDEV_RULE_PATH} && "
+            f"printf '%s' {subprocess.list2cmdline([expected])} > {UDEV_RULE_PATH} && "
             "udevadm control --reload-rules && udevadm trigger --subsystem-match=usb --attr-match=bDeviceClass=00"
         )
         r = subprocess.run(["pkexec", "bash", "-c", cmd], capture_output=True, text=True)
         if r.returncode == 0:
-            QMessageBox.information(self, "USB udev", "Regla USB instalada correctamente. Reconecta el cable si ya estaba enchufado.")
-        else:
-            QMessageBox.warning(self, "Error", f"No se pudo instalar la regla udev:\n{r.stderr}")
+            self.append_log("Permisos USB (udev) configurados automáticamente.")
+            return True
+        if not quiet_if_ok:
+            QMessageBox.warning(self, "Error", f"No se pudieron configurar los permisos USB:\n{r.stderr}")
+        return False
 
     def closeEvent(self, event):
         if not self.force_quit and self.bg_chk.isChecked() and QSystemTrayIcon.isSystemTrayAvailable():
