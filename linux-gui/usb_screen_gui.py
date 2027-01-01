@@ -9,6 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QAction, QIcon
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -456,7 +457,34 @@ WantedBy=graphical.target
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+
+    srv_name = "usb-screen-gui-single-instance"
+    probe = QLocalSocket()
+    probe.connectToServer(srv_name)
+    if probe.waitForConnected(300):
+        probe.write(b"SHOW\n")
+        probe.flush()
+        probe.waitForBytesWritten(300)
+        probe.disconnectFromServer()
+        sys.exit(0)
+
+    QLocalServer.removeServer(srv_name)
     win = UsbScreenWindow()
+
+    local_srv = QLocalServer(win)
+    local_srv.listen(srv_name)
+
+    def on_new_conn():
+        sock = local_srv.nextPendingConnection()
+        if sock:
+            sock.waitForReadyRead(200)
+            sock.close()
+        win.show()
+        win.raise_()
+        win.activateWindow()
+
+    local_srv.newConnection.connect(on_new_conn)
+
     if "--minimized" in sys.argv:
         win.toggle_stream()
     else:
