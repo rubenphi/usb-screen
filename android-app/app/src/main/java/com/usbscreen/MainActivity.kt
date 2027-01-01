@@ -121,8 +121,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setOnTouchListener { v, ev -> handleVideoTouch(v, ev) }
         }
         rootLayout.addView(aspectSurface, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.CENTER
         ))
 

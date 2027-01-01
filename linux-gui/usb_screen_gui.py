@@ -85,7 +85,7 @@ class UsbScreenWindow(QMainWindow):
         title.setStyleSheet("font-size: 17px; font-weight: bold; color: #60A5FA;")
         layout.addWidget(title)
 
-        self.status_lbl = QLabel("Estado: Detenido")
+        self.status_lbl = QLabel("Estado: Servicio del sistema activo" if self.is_service_active() else "Estado: Detenido")
         self.status_lbl.setStyleSheet("color: #9CA3AF;")
         layout.addWidget(self.status_lbl)
 
@@ -257,6 +257,18 @@ class UsbScreenWindow(QMainWindow):
             self.on_proc_finished()
             return
 
+        if self.is_service_active():
+            r = subprocess.run(["pkexec", "systemctl", "stop", SERVICE_NAME], capture_output=True, text=True)
+            if r.returncode != 0:
+                QMessageBox.warning(
+                    self,
+                    "Servicio activo",
+                    "El servicio usb-screen.service ya está corriendo en segundo plano y ocupa los puertos.\n"
+                    "Detén el servicio primero para iniciar desde la ventana."
+                )
+                return
+            self.append_log("Servicio en segundo plano detenido para iniciar sesión manual.")
+
         if not self.ensure_udev_rule(quiet_if_ok=True):
             return
 
@@ -304,6 +316,10 @@ class UsbScreenWindow(QMainWindow):
 
     def is_service_enabled(self) -> bool:
         r = subprocess.run(["systemctl", "is-enabled", SERVICE_NAME], capture_output=True, text=True)
+        return r.returncode == 0
+
+    def is_service_active(self) -> bool:
+        r = subprocess.run(["systemctl", "is-active", "--quiet", SERVICE_NAME])
         return r.returncode == 0
 
     def detect_boot_mode(self) -> int:

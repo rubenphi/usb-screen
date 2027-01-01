@@ -47,8 +47,16 @@ class H264StreamDecoder(
                             }
                         } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                             val outFmt = decoder.outputFormat
-                            val w = outFmt.getInteger(MediaFormat.KEY_WIDTH)
-                            val h = outFmt.getInteger(MediaFormat.KEY_HEIGHT)
+                            val w = if (outFmt.containsKey("crop-right") && outFmt.containsKey("crop-left")) {
+                                outFmt.getInteger("crop-right") - outFmt.getInteger("crop-left") + 1
+                            } else {
+                                outFmt.getInteger(MediaFormat.KEY_WIDTH)
+                            }
+                            val h = if (outFmt.containsKey("crop-bottom") && outFmt.containsKey("crop-top")) {
+                                outFmt.getInteger("crop-bottom") - outFmt.getInteger("crop-top") + 1
+                            } else {
+                                outFmt.getInteger(MediaFormat.KEY_HEIGHT)
+                            }
                             if (w > 0 && h > 0) {
                                 onVideoSizeChanged(w, h)
                             }
