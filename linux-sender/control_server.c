@@ -32,14 +32,25 @@ static void add_unique_res(char seen[][32], int *seen_cnt, char *buf, int *pos, 
     }
 }
 
+static void get_live_screen_size(Display *dpy, int *w, int *h) {
+    XWindowAttributes wa;
+    if (XGetWindowAttributes(dpy, DefaultRootWindow(dpy), &wa)) {
+        *w = wa.width;
+        *h = wa.height;
+    } else {
+        *w = DisplayWidth(dpy, DefaultScreen(dpy));
+        *h = DisplayHeight(dpy, DefaultScreen(dpy));
+    }
+}
+
 static void send_resolutions(Display *dpy, int client_fd) {
     Window root = DefaultRootWindow(dpy);
     XRRScreenResources *res = XRRGetScreenResourcesCurrent(dpy, root);
 
     char list_buf[4096];
     int pos = snprintf(list_buf, sizeof(list_buf), "RES_LIST ");
-    int cur_w = DisplayWidth(dpy, DefaultScreen(dpy));
-    int cur_h = DisplayHeight(dpy, DefaultScreen(dpy));
+    int cur_w = 0, cur_h = 0;
+    get_live_screen_size(dpy, &cur_w, &cur_h);
 
     char seen[64][32];
     int seen_cnt = 0;
@@ -112,8 +123,8 @@ static void handle_line(Display *dpy, int client_fd, const char *line, const cha
             if (nx > 1.0) nx = 1.0;
             if (ny < 0.0) ny = 0.0;
             if (ny > 1.0) ny = 1.0;
-            int sw = DisplayWidth(dpy, DefaultScreen(dpy));
-            int sh = DisplayHeight(dpy, DefaultScreen(dpy));
+            int sw = 0, sh = 0;
+            get_live_screen_size(dpy, &sw, &sh);
             int x = (int)(nx * (sw - 1));
             int y = (int)(ny * (sh - 1));
             XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
