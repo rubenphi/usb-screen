@@ -38,6 +38,8 @@ ICON_LIGHT_PATH = Path(__file__).resolve().parent / "usb-screen-outline-light.sv
 CONFIG_PATH = Path.home() / ".config" / "usb-screen" / "settings.json"
 SERVICE_NAME = "usb-screen.service"
 SERVICE_PATH = f"/etc/systemd/system/{SERVICE_NAME}"
+SLEEP_HOOK_SRC = SENDER_DIR / "sleep_hook.sh"
+SLEEP_HOOK_DST = "/usr/lib/systemd/system-sleep/usb-screen"
 AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "usb-screen.desktop"
 UDEV_RULE_PATH = "/etc/udev/rules.d/99-usb-screen-aoa.rules"
 
@@ -45,6 +47,7 @@ UDEV_RULE_PATH = "/etc/udev/rules.d/99-usb-screen-aoa.rules"
 class LogSignals(QObject):
     line = Signal(str)
     finished = Signal()
+    woke_up = Signal()
 
 
 class UsbScreenWindow(QMainWindow):
@@ -63,6 +66,7 @@ class UsbScreenWindow(QMainWindow):
         self.signals = LogSignals()
         self.signals.line.connect(self.append_log)
         self.signals.finished.connect(self.on_proc_finished)
+        self.signals.woke_up.connect(self.on_system_wake)
 
         self.setStyleSheet("""
             QMainWindow, QWidget { background-color: #111827; color: #F3F4F6; font-size: 13px; }
@@ -158,6 +162,7 @@ class UsbScreenWindow(QMainWindow):
         layout.addWidget(self.log_box)
 
         self.setup_tray()
+        self.start_sleep_monitor()
         if "--minimized" not in sys.argv:
             self.ensure_udev_rule(quiet_if_ok=True)
 
@@ -216,6 +221,33 @@ class UsbScreenWindow(QMainWindow):
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self.on_tray_activated)
         self.tray.show()
+
+    def start_sleep_monitor(self):
+        def monitor():
+            try:
+                p = subprocess.Popen(
+                    [
+                        "gdbus", "monitor", "--system",
+                        "--dest", "org.freedesktop.login1",
+                        "--object-path", "/org/freedesktop/login1",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                for line in p.stdout:
+                    if "PrepareForSleep (false,)" in line:
+                        self.signals.woke_up.emit()
+            except Exception:
+                pass
+
+        threading.Thread(target=monitor, daemon=True).start()
+
+    def on_system_wake(self):
+        if self.proc and self.proc.poll() is None:
+            self.append_log("Sistema reanudado tras suspensión: reiniciando transmisión...")
+            self.stop_stream_process()
+            self.toggle_stream()
 
     def on_tray_activated(self, reason):
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -354,7 +386,7 @@ class UsbScreenWindow(QMainWindow):
             if self.is_service_enabled():
                 cmd = (
                     f"systemctl disable --now {SERVICE_NAME} 2>/dev/null || true; "
-                    f"rm -f {SERVICE_PATH} && systemctl daemon-reload"
+                    f"rm -f {SERVICE_PATH} {SLEEP_HOOK_DST} && systemctl daemon-reload"
                 )
                 r = subprocess.run(["pkexec", "bash", "-c", cmd], capture_output=True, text=True)
                 if r.returncode != 0:
@@ -368,7 +400,7 @@ class UsbScreenWindow(QMainWindow):
             if self.is_service_enabled():
                 cmd = (
                     f"systemctl disable --now {SERVICE_NAME} 2>/dev/null || true; "
-                    f"rm -f {SERVICE_PATH} && systemctl daemon-reload"
+                    f"rm -f {SERVICE_PATH} {SLEEP_HOOK_DST} && systemctl daemon-reload"
                 )
                 r = subprocess.run(["pkexec", "bash", "-c", cmd], capture_output=True, text=True)
                 if r.returncode != 0:
@@ -396,7 +428,8 @@ RestartSec=3
 WantedBy=graphical.target
 """
             cmd = (
-                f"chmod +x {BOOT_RUNNER} && "
+                f"chmod +x {BOOT_RUNNER} {SLEEP_HOOK_SRC} && "
+                f"cp {SLEEP_HOOK_SRC} {SLEEP_HOOK_DST} && chmod +x {SLEEP_HOOK_DST} && "
                 f"printf '%s' {subprocess.list2cmdline([unit])} > {SERVICE_PATH} && "
                 f"systemctl daemon-reload && systemctl enable --now {SERVICE_NAME}"
             )
