@@ -39,6 +39,12 @@ class ControlClient(
         enqueue(String.format(Locale.US, "M %.5f %.5f", nx.coerceIn(0f, 1f), ny.coerceIn(0f, 1f)))
     }
 
+    fun sendRelativeMove(dx: Int, dy: Int) {
+        if (dx != 0 || dy != 0) {
+            enqueue("MR $dx $dy")
+        }
+    }
+
     fun sendButton(button: Int, down: Boolean) {
         enqueue("B $button ${if (down) 1 else 0}")
     }

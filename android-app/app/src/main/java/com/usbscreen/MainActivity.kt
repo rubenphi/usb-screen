@@ -52,6 +52,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var resListContainer: LinearLayout
     private lateinit var aspectListContainer: LinearLayout
     private lateinit var audioSrcContainer: LinearLayout
+    private lateinit var touchModeContainer: LinearLayout
     private lateinit var floatingKeyboard: FloatingKeyboardView
     private lateinit var quickBar: LinearLayout
     private lateinit var pillHandle: FrameLayout
@@ -64,6 +65,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private var surfaceReady = false
     private var touchEnabled = true
+    private var touchpadMode = false
     private var keyboardEnabled = true
     private var audioEnabled = false
     private var aoaModeActive = false
@@ -78,7 +80,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var controlClient: ControlClient? = null
     private var audioPlayer: AudioPlayer? = null
 
-    private var rightClickActive = false
+    private var twoFingerActive = false
+    private var twoFingerMoved = false
+    private var twoFingerStartY = 0f
+    private var twoFingerLastScrollY = 0f
+    private var padLastX = 0f
+    private var padLastY = 0f
+    private var padStartX = 0f
+    private var padStartY = 0f
+    private var padMoved = false
+    private var padDownTime = 0L
+    private var padLastTapTime = 0L
+    private var padDragging = false
     private var threeFingerActive = false
     private var threeFingerHandled = false
     private var threeStartX = 0f
@@ -330,7 +343,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         settingsContent.addView(panelStatusText)
 
-        // Touch mode switch
+        // Touch mode switch & type
         val touchSwitch = Switch(this).apply {
             text = "Modo Touch (Ratón PC)"
             setTextColor(Color.WHITE)
@@ -339,6 +352,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setOnCheckedChangeListener { _, checked -> touchEnabled = checked }
         }
         settingsContent.addView(touchSwitch)
+
+        settingsContent.addView(sectionLabel("Comportamiento del Touch (2 dedos: tap=clic der, deslizar=scroll)"))
+        touchModeContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        settingsContent.addView(touchModeContainer)
+        refreshTouchModeButtons()
 
         // Keyboard transmission switch
         val kbSwitch = Switch(this).apply {
@@ -454,6 +472,32 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun refreshTouchModeButtons() {
+        touchModeContainer.removeAllViews()
+        val options = listOf(
+            false to "Touch en pantalla (Absoluto)",
+            true to "Touchpad (Relativo)"
+        )
+        options.forEach { (isPad, label) ->
+            val selected = (touchpadMode == isPad)
+            val btn = TextView(this).apply {
+                text = (if (selected) "● " else "○ ") + label
+                setTextColor(if (selected) 0xFF7CB2FF.toInt() else Color.WHITE)
+                textSize = 13f
+                setPadding(16, 12, 16, 12)
+                background = panelBg(if (selected) 0xFF213458.toInt() else 0xFF1D2330.toInt(), 10f)
+                setOnClickListener {
+                    touchpadMode = isPad
+                    refreshTouchModeButtons()
+                }
+            }
+            touchModeContainer.addView(btn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = 6 })
+        }
+    }
+
     private fun refreshAspectButtons() {
         aspectListContainer.removeAllViews()
         val current = aspectSurface.getAspectMode()
@@ -545,10 +589,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             threeFingerHandled = false
             threeStartX = avgPointerX(ev)
             threeStartY = avgPointerY(ev)
-            if (rightClickActive) {
-                controlClient?.sendButton(3, false)
-                rightClickActive = false
-            }
+            twoFingerActive = false
+            padDragging = false
             controlClient?.sendButton(1, false)
             return true
         }
@@ -596,6 +638,87 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
 
         if (!touchEnabled) return true
+
+        // 2-finger gesture: swipe = scroll, quick tap = right click
+        if (ev.pointerCount == 2 && ev.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+            twoFingerActive = true
+            twoFingerMoved = false
+            twoFingerStartY = (ev.getY(0) + ev.getY(1)) * 0.5f
+            twoFingerLastScrollY = twoFingerStartY
+            if (padDragging || !touchpadMode) {
+                controlClient?.sendButton(1, false)
+                padDragging = false
+            }
+            return true
+        }
+
+        if (twoFingerActive) {
+            if (ev.pointerCount == 2 && ev.actionMasked == MotionEvent.ACTION_MOVE) {
+                val curY = (ev.getY(0) + ev.getY(1)) * 0.5f
+                if (kotlin.math.abs(curY - twoFingerStartY) > 14f * density) {
+                    twoFingerMoved = true
+                }
+                val step = 22f * density
+                val diff = curY - twoFingerLastScrollY
+                if (kotlin.math.abs(diff) >= step) {
+                    val dir = if (diff > 0) 1 else -1
+                    controlClient?.sendWheel(dir)
+                    twoFingerLastScrollY = curY
+                }
+            } else if (ev.actionMasked == MotionEvent.ACTION_POINTER_UP && ev.pointerCount == 2) {
+                if (!twoFingerMoved) {
+                    controlClient?.sendButton(3, true)
+                    controlClient?.sendButton(3, false)
+                }
+            } else if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                twoFingerActive = false
+                twoFingerMoved = false
+            }
+            return true
+        }
+
+        if (touchpadMode) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    padLastX = ev.x
+                    padLastY = ev.y
+                    padStartX = ev.x
+                    padStartY = ev.y
+                    padMoved = false
+                    padDownTime = System.currentTimeMillis()
+                    if (padDownTime - padLastTapTime < 260L) {
+                        padDragging = true
+                        controlClient?.sendButton(1, true)
+                    } else {
+                        padDragging = false
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (kotlin.math.hypot((ev.x - padStartX).toDouble(), (ev.y - padStartY).toDouble()) > 6f * density) {
+                        padMoved = true
+                    }
+                    val dx = ((ev.x - padLastX) * 1.4f).toInt()
+                    val dy = ((ev.y - padLastY) * 1.4f).toInt()
+                    if (dx != 0 || dy != 0) {
+                        controlClient?.sendRelativeMove(dx, dy)
+                        padLastX = ev.x
+                        padLastY = ev.y
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (padDragging) {
+                        controlClient?.sendButton(1, false)
+                        padDragging = false
+                    } else if (!padMoved && (System.currentTimeMillis() - padDownTime) < 250L) {
+                        controlClient?.sendButton(1, true)
+                        controlClient?.sendButton(1, false)
+                        padLastTapTime = System.currentTimeMillis()
+                    }
+                }
+            }
+            return true
+        }
+
         val w = v.width.toFloat().coerceAtLeast(1f)
         val h = v.height.toFloat().coerceAtLeast(1f)
         val nx = (ev.x / w).coerceIn(0f, 1f)
@@ -603,33 +726,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                rightClickActive = false
                 controlClient?.sendMove(nx, ny)
                 controlClient?.sendButton(1, true)
-            }
-            MotionEvent.ACTION_POINTER_DOWN -> {
-                if (ev.pointerCount == 2) {
-                    rightClickActive = true
-                    controlClient?.sendButton(1, false)
-                    controlClient?.sendButton(3, true)
-                }
             }
             MotionEvent.ACTION_MOVE -> {
                 controlClient?.sendMove(nx, ny)
             }
-            MotionEvent.ACTION_POINTER_UP -> {
-                if (rightClickActive) {
-                    controlClient?.sendButton(3, false)
-                    rightClickActive = false
-                }
-            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (rightClickActive) {
-                    controlClient?.sendButton(3, false)
-                    rightClickActive = false
-                } else {
-                    controlClient?.sendButton(1, false)
-                }
+                controlClient?.sendButton(1, false)
             }
         }
         return true
