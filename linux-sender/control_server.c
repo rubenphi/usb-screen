@@ -130,6 +130,25 @@ static void handle_line(Display *dpy, int client_fd, const char *line, const cha
             XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
             XFlush(dpy);
         }
+    } else if (line[0] == 'M' && line[1] == 'R' && line[2] == ' ') {
+        int dx = 0, dy = 0;
+        if (sscanf(line + 3, "%d %d", &dx, &dy) == 2) {
+            Window root_ret, child_ret;
+            int rx = 0, ry = 0, wx = 0, wy = 0;
+            unsigned int mask = 0;
+            if (XQueryPointer(dpy, DefaultRootWindow(dpy), &root_ret, &child_ret, &rx, &ry, &wx, &wy, &mask)) {
+                int sw = 0, sh = 0;
+                get_live_screen_size(dpy, &sw, &sh);
+                int nx = rx + dx;
+                int ny = ry + dy;
+                if (nx < 0) nx = 0;
+                if (ny < 0) ny = 0;
+                if (sw > 0 && nx >= sw) nx = sw - 1;
+                if (sh > 0 && ny >= sh) ny = sh - 1;
+                XTestFakeMotionEvent(dpy, -1, nx, ny, CurrentTime);
+                XFlush(dpy);
+            }
+        }
     } else if (line[0] == 'B' && line[1] == ' ') {
         int btn = 1, down = 0;
         if (sscanf(line + 2, "%d %d", &btn, &down) == 2) {
