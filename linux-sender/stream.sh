@@ -71,10 +71,31 @@ if [[ -z "$SIZE" ]]; then
   SIZE="${SIZE:-1920x1080}"
 fi
 
+find_pulse_server() {
+  for sock in /run/user/*/pulse/native; do
+    if [[ -S "$sock" ]]; then
+      echo "unix:$sock"
+      return 0
+    fi
+  done
+  return 1
+}
+
+ensure_usb_sink() {
+  if [[ -z "${PULSE_SERVER:-}" ]]; then
+    local ps
+    ps="$(find_pulse_server || true)"
+    [[ -n "$ps" ]] && export PULSE_SERVER="$ps"
+  fi
+  if command -v pactl >/dev/null 2>&1 && [[ -n "${PULSE_SERVER:-}" || -n "${XDG_RUNTIME_DIR:-}" ]]; then
+    if ! pactl list short sinks 2>/dev/null | grep -q "usbscreen_sink"; then
+      NULL_SINK_MOD="$(pactl load-module module-null-sink sink_name=usbscreen_sink sink_properties=device.description=USB_Screen_Tablet 2>/dev/null || true)"
+    fi
+  fi
+}
+
 echo "default" > "$AUDIO_SRC_FILE"
-if command -v pactl >/dev/null 2>&1; then
-  NULL_SINK_MOD="$(pactl load-module module-null-sink sink_name=usbscreen_sink sink_properties=device.description=USB_Screen_Tablet 2>/dev/null || true)"
-fi
+ensure_usb_sink
 
 (
   while true; do
@@ -85,10 +106,39 @@ fi
 CTRL_PID=$!
 
 python3 - "$AUDIO_PORT" "$AUDIO_SRC_FILE" << 'PYEOF' &
-import os, socket, subprocess, sys
+import glob, os, socket, subprocess, sys, time
 
 port = int(sys.argv[1])
 src_file = sys.argv[2]
+
+def get_pulse_env():
+    env = os.environ.copy()
+    if "PULSE_SERVER" not in env:
+        socks = sorted(glob.glob("/run/user/*/pulse/native"))
+        if socks:
+            env["PULSE_SERVER"] = f"unix:{socks[0]}"
+    return env
+
+def ensure_sink():
+    env = get_pulse_env()
+    if "PULSE_SERVER" not in env and "XDG_RUNTIME_DIR" not in env:
+        return
+    r = subprocess.run(["pactl", "list", "short", "sinks"], env=env, capture_output=True, text=True)
+    if r.returncode == 0 and "usbscreen_sink" not in r.stdout:
+        subprocess.run(
+            ["pactl", "load-module", "module-null-sink", "sink_name=usbscreen_sink", "sink_properties=device.description=USB_Screen_Tablet"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+def sink_watcher():
+    while True:
+        ensure_sink()
+        time.sleep(3)
+
+import threading
+threading.Thread(target=sink_watcher, daemon=True).start()
 
 srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -98,6 +148,7 @@ srv.listen(2)
 while True:
     cli, _ = srv.accept()
     cli.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    env = get_pulse_env()
     mode = "default"
     try:
         with open(src_file) as f:
@@ -108,12 +159,13 @@ while True:
     if mode == "sink":
         dev = "usbscreen_sink.monitor"
     else:
-        out = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True).stdout.strip()
+        out = subprocess.run(["pactl", "get-default-sink"], env=env, capture_output=True, text=True).stdout.strip()
         dev = f"{out}.monitor" if out else "default"
 
     proc = subprocess.Popen(
         ["parec", "--latency-msec=20", "--format=s16le", "--rate=48000", "--channels=2", "-d", dev],
-        stdout=subprocess.PIPE
+        stdout=subprocess.PIPE,
+        env=env,
     )
     try:
         while True:
