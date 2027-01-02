@@ -187,6 +187,10 @@ AOA_PID=$!
 sleep 0.3
 
 while true; do
+  if [[ ! -f "$RES_FILE" ]] && command -v xrandr >/dev/null 2>&1; then
+    CUR_SIZE="$(xrandr --current 2>/dev/null | sed -n 's/.*current \([0-9]\+\) x \([0-9]\+\).*/\1x\2/p' | head -n 1)"
+    [[ -n "$CUR_SIZE" ]] && SIZE="$CUR_SIZE"
+  fi
   if [[ "$ENCODER" == "vaapi" ]]; then
     FFMPEG_INPUT=(-vaapi_device /dev/dri/renderD128 -f x11grab -framerate "$FPS" -video_size "$SIZE" -i "${DISPLAY:-:0}")
     FFMPEG_CODEC=(-vf 'hwupload,scale_vaapi=format=nv12' -c:v h264_vaapi -profile:v constrained_baseline -level 4.2 -rc_mode CBR -b:v "$BITRATE" -maxrate "$BITRATE" -bufsize 2M -g "$FPS" -bf 0)

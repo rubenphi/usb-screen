@@ -125,6 +125,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         androidRes = queryAndroidLandscapeResolution()
 
+        val prefs = getSharedPreferences("usbscreen_prefs", Context.MODE_PRIVATE)
+        touchEnabled = prefs.getBoolean("touch_enabled", true)
+        touchpadMode = prefs.getBoolean("touchpad_mode", false)
+        keyboardEnabled = prefs.getBoolean("kb_enabled", true)
+
         rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
@@ -488,6 +493,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 background = panelBg(if (selected) 0xFF213458.toInt() else 0xFF1D2330.toInt(), 10f)
                 setOnClickListener {
                     touchpadMode = isPad
+                    getSharedPreferences("usbscreen_prefs", Context.MODE_PRIVATE)
+                        .edit().putBoolean("touchpad_mode", isPad).apply()
                     refreshTouchModeButtons()
                 }
             }

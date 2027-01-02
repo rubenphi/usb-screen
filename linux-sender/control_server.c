@@ -130,12 +130,6 @@ static void handle_line(Display *dpy, int client_fd, const char *line, const cha
             XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
             XFlush(dpy);
         }
-    } else if (line[0] == 'M' && line[1] == 'R' && line[2] == ' ') {
-        int dx = 0, dy = 0;
-        if (sscanf(line + 3, "%d %d", &dx, &dy) == 2) {
-            XTestFakeRelativeMotionEvent(dpy, dx, dy, CurrentTime);
-            XFlush(dpy);
-        }
     } else if (line[0] == 'B' && line[1] == ' ') {
         int btn = 1, down = 0;
         if (sscanf(line + 2, "%d %d", &btn, &down) == 2) {
